@@ -1,0 +1,735 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and active organization reference.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth user ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200,
+          "description": "Verified user email address."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Full display name of the user."
+        },
+        "defaultOrgId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Most recently selected organization ID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "SigningKey": {
+      "title": "SigningKey",
+      "description": "Registered ECDSA P-256 public key for a user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": ["ECDSA-P256-SHA256"]
+        },
+        "publicKeyJwk": {
+          "type": "object",
+          "description": "Public ECDSA JWK map containing kty, crv, x, and y."
+        },
+        "fingerprint": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "label", "algorithm", "publicKeyJwk", "fingerprint", "status", "createdAt"]
+    },
+    "OrgMembership": {
+      "title": "OrgMembership",
+      "description": "User-scoped index of organizations the user belongs to.",
+      "type": "object",
+      "properties": {
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin", "signer", "reviewer", "viewer"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["orgId", "userId", "orgName", "role", "joinedAt"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "SaaS tenant organization with subscription plan and workflow limits.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "domain": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["starter", "growth", "enterprise"]
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["monthly", "annual"]
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "enum": ["active", "trialing", "past_due"]
+        },
+        "seatLimit": {
+          "type": "number"
+        },
+        "monthlyDocLimit": {
+          "type": "number"
+        },
+        "docsUsedThisMonth": {
+          "type": "number"
+        },
+        "requireDualApproval": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "slug",
+        "ownerId",
+        "plan",
+        "billingCycle",
+        "subscriptionStatus",
+        "seatLimit",
+        "monthlyDocLimit",
+        "docsUsedThisMonth",
+        "requireDualApproval",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrganizationMember": {
+      "title": "OrganizationMember",
+      "description": "Organization team member with role and granular permissions.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin", "signer", "reviewer", "viewer"]
+        },
+        "permissions": {
+          "type": "object",
+          "description": "Boolean permission flags map."
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "suspended"]
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "orgId", "displayName", "email", "role", "permissions", "department", "status", "addedBy", "createdAt", "updatedAt"]
+    },
+    "OrganizationInvitation": {
+      "title": "OrganizationInvitation",
+      "description": "Pending team invitation to join an organization.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "signer", "reviewer", "viewer"]
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "invitedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "invitedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "revoked"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "orgId", "orgName", "email", "role", "department", "invitedBy", "invitedByName", "status", "createdAt", "updatedAt"]
+    },
+    "SigningDocument": {
+      "title": "SigningDocument",
+      "description": "Document registered for cryptographic signing workflow.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "enum": ["nda", "msa", "employment", "board_resolution", "vendor_contract", "compliance"]
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "fileSize": {
+          "type": "number"
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "contentPreview": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "documentHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "workflowMode": {
+          "type": "string",
+          "enum": ["sequential", "parallel"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "in_review", "awaiting_signatures", "completed", "revoked"]
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "requiredSignersCount": {
+          "type": "number"
+        },
+        "completedSignaturesCount": {
+          "type": "number"
+        },
+        "expiresAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "orgId",
+        "title",
+        "category",
+        "fileName",
+        "fileSize",
+        "mimeType",
+        "contentPreview",
+        "documentHash",
+        "workflowMode",
+        "status",
+        "createdBy",
+        "createdByName",
+        "requiredSignersCount",
+        "completedSignaturesCount",
+        "expiresAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DocumentSigner": {
+      "title": "DocumentSigner",
+      "description": "Assigned signer step and cryptographic signature record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "docId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "order": {
+          "type": "number"
+        },
+        "roleLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "signed", "declined"]
+        },
+        "signatureB64": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "signedPayload": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "publicKeyJwk": {
+          "type": "object"
+        },
+        "keyFingerprint": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "certificateId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "signedAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "declineReason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "docId",
+        "orgId",
+        "displayName",
+        "email",
+        "order",
+        "roleLabel",
+        "status",
+        "signatureB64",
+        "signedPayload",
+        "keyFingerprint",
+        "certificateId",
+        "signedAtIso",
+        "declineReason",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable organization security and workflow audit event.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "docId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "org_created",
+            "plan_updated",
+            "member_invited",
+            "member_updated",
+            "member_removed",
+            "document_created",
+            "workflow_launched",
+            "document_signed",
+            "document_declined",
+            "document_verified",
+            "document_revoked",
+            "key_registered"
+          ]
+        },
+        "targetLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "metadataHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "orgId", "docId", "actorUid", "actorName", "action", "targetLabel", "metadataHash", "createdAt"]
+    },
+    "VerificationCertificate": {
+      "title": "VerificationCertificate",
+      "description": "Publicly verifiable cryptographic proof record without PII.",
+      "type": "object",
+      "properties": {
+        "certificateId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "documentTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "documentHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "signatureB64": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 512
+        },
+        "signedPayload": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 512
+        },
+        "publicKeyJwk": {
+          "type": "object"
+        },
+        "keyFingerprint": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "signerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "signedAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 64
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": ["ECDSA-P256-SHA256"]
+        },
+        "revoked": {
+          "type": "boolean"
+        },
+        "issuerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "certificateId",
+        "orgId",
+        "orgName",
+        "documentTitle",
+        "documentHash",
+        "signatureB64",
+        "signedPayload",
+        "publicKeyJwk",
+        "keyFingerprint",
+        "signerName",
+        "signedAtIso",
+        "algorithm",
+        "revoked",
+        "issuerUid",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account documents strictly owned by userId."
+    },
+    "/users/{userId}/keys/{keyId}": {
+      "schema": { "$ref": "#/entities/SigningKey" },
+      "description": "Registered ECDSA public keys belonging to the user."
+    },
+    "/users/{userId}/orgMemberships/{orgId}": {
+      "schema": { "$ref": "#/entities/OrgMembership" },
+      "description": "Index of organizations where the user holds an active membership."
+    },
+    "/organizations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Tenant organization record with subscription plan and security configuration."
+    },
+    "/organizations/{orgId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/OrganizationMember" },
+      "description": "Active team members and role-based permissions inside the organization."
+    },
+    "/organizations/{orgId}/invitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/OrganizationInvitation" },
+      "description": "Organization invitations scoped by orgId."
+    },
+    "/organizations/{orgId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/SigningDocument" },
+      "description": "Documents registered for cryptographic signing workflows."
+    },
+    "/organizations/{orgId}/documents/{docId}/signers/{signerUid}": {
+      "schema": { "$ref": "#/entities/DocumentSigner" },
+      "description": "Ordered signer steps and cryptographic signatures for each document."
+    },
+    "/organizations/{orgId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only organization audit log entries."
+    },
+    "/verifications/{certificateId}": {
+      "schema": { "$ref": "#/entities/VerificationCertificate" },
+      "description": "Publicly readable (get-only) cryptographic verification attestations."
+    }
+  }
+}

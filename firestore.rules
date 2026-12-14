@@ -1,0 +1,693 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Primitives & Role Helpers
+    // -------------------------------------------------------------------------
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function memberPath(orgId, uid) {
+      return /databases/$(database)/documents/organizations/$(orgId)/members/$(uid);
+    }
+
+    function isOrgMember(orgId) {
+      return isSignedIn()
+        && exists(memberPath(orgId, request.auth.uid))
+        && get(memberPath(orgId, request.auth.uid)).data.status == 'active';
+    }
+
+    function isOrgAdmin(orgId) {
+      return isOrgMember(orgId)
+        && (
+          get(memberPath(orgId, request.auth.uid)).data.role == 'owner'
+          || get(memberPath(orgId, request.auth.uid)).data.role == 'admin'
+          || get(memberPath(orgId, request.auth.uid)).data.permissions.canManageTeam == true
+        );
+    }
+
+    function canCreateDoc(orgId) {
+      return isOrgMember(orgId)
+        && (
+          get(memberPath(orgId, request.auth.uid)).data.role in ['owner', 'admin']
+          || get(memberPath(orgId, request.auth.uid)).data.permissions.canCreateWorkflows == true
+        );
+    }
+
+    function canSignDoc(orgId) {
+      return isOrgMember(orgId)
+        && (
+          get(memberPath(orgId, request.auth.uid)).data.role in ['owner', 'admin', 'signer']
+          || get(memberPath(orgId, request.auth.uid)).data.permissions.canSignDocuments == true
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'defaultOrgId', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('defaultOrgId' in data) || (data.defaultOrgId is string && data.defaultOrgId.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicKeyJwk(jwk) {
+      return jwk is map
+        && jwk.keys().hasAll(['kty', 'crv', 'x', 'y'])
+        && jwk.keys().hasOnly(['kty', 'crv', 'x', 'y', 'ext', 'key_ops'])
+        && jwk.kty == 'EC'
+        && jwk.crv == 'P-256'
+        && jwk.x is string && jwk.x.size() >= 20 && jwk.x.size() <= 128
+        && jwk.y is string && jwk.y.size() >= 20 && jwk.y.size() <= 128
+        && (!('ext' in jwk) || jwk.ext is bool)
+        && (!('key_ops' in jwk) || (jwk.key_ops is list && jwk.key_ops.size() <= 4));
+    }
+
+    function isValidSigningKey(data, userId, keyId) {
+      return data.keys().hasAll(['id', 'userId', 'label', 'algorithm', 'publicKeyJwk', 'fingerprint', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'label', 'algorithm', 'publicKeyJwk', 'fingerprint', 'status', 'createdAt'])
+        && data.id is string && data.id == keyId && isValidId(data.id)
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 100
+        && data.algorithm == 'ECDSA-P256-SHA256'
+        && isValidPublicKeyJwk(data.publicKeyJwk)
+        && data.fingerprint is string && data.fingerprint.size() >= 16 && data.fingerprint.size() <= 128
+        && data.status in ['active', 'revoked']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOrgMembership(data, userId, orgId) {
+      return data.keys().hasAll(['orgId', 'userId', 'orgName', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['orgId', 'userId', 'orgName', 'role', 'joinedAt'])
+        && data.orgId is string && data.orgId == orgId && isValidId(data.orgId)
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.orgName is string && data.orgName.size() >= 1 && data.orgName.size() <= 120
+        && data.role in ['owner', 'admin', 'signer', 'reviewer', 'viewer']
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidOrganization(data, orgId) {
+      return data.keys().hasAll([
+          'id', 'name', 'slug', 'ownerId', 'plan', 'billingCycle',
+          'subscriptionStatus', 'seatLimit', 'monthlyDocLimit',
+          'docsUsedThisMonth', 'requireDualApproval', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'slug', 'domain', 'ownerId', 'plan', 'billingCycle',
+          'subscriptionStatus', 'seatLimit', 'monthlyDocLimit',
+          'docsUsedThisMonth', 'requireDualApproval', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == orgId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 64 && data.slug.matches('^[a-z0-9-]+$')
+        && (!('domain' in data) || (data.domain is string && data.domain.size() <= 120))
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.plan in ['starter', 'growth', 'enterprise']
+        && data.billingCycle in ['monthly', 'annual']
+        && data.subscriptionStatus in ['active', 'trialing', 'past_due']
+        && data.seatLimit is int && data.seatLimit >= 1 && data.seatLimit <= 10000
+        && data.monthlyDocLimit is int && data.monthlyDocLimit >= 1 && data.monthlyDocLimit <= 100000
+        && data.docsUsedThisMonth is int && data.docsUsedThisMonth >= 0 && data.docsUsedThisMonth <= 100000
+        && data.requireDualApproval is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPermissionsMap(perms) {
+      return perms is map
+        && perms.keys().hasAll(['canCreateWorkflows', 'canSignDocuments', 'canVerifyDocuments', 'canManageTeam', 'canManageBilling'])
+        && perms.keys().hasOnly(['canCreateWorkflows', 'canSignDocuments', 'canVerifyDocuments', 'canManageTeam', 'canManageBilling'])
+        && perms.canCreateWorkflows is bool
+        && perms.canSignDocuments is bool
+        && perms.canVerifyDocuments is bool
+        && perms.canManageTeam is bool
+        && perms.canManageBilling is bool;
+    }
+
+    function isValidOrganizationMember(data, orgId, memberUid) {
+      return data.keys().hasAll([
+          'uid', 'orgId', 'displayName', 'email', 'role', 'permissions',
+          'department', 'status', 'addedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'orgId', 'displayName', 'email', 'role', 'permissions',
+          'department', 'status', 'addedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == memberUid && isValidId(data.uid)
+        && data.orgId is string && data.orgId == orgId && isValidId(data.orgId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.role in ['owner', 'admin', 'signer', 'reviewer', 'viewer']
+        && isValidPermissionsMap(data.permissions)
+        && data.department is string && data.department.size() <= 80
+        && data.status in ['active', 'suspended']
+        && data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvitation(data, orgId, inviteId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'orgName', 'email', 'role', 'department',
+          'invitedBy', 'invitedByName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orgId', 'orgName', 'email', 'role', 'department',
+          'invitedBy', 'invitedByName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == inviteId && isValidId(data.id)
+        && data.orgId is string && data.orgId == orgId && isValidId(data.orgId)
+        && data.orgName is string && data.orgName.size() >= 1 && data.orgName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.role in ['admin', 'signer', 'reviewer', 'viewer']
+        && data.department is string && data.department.size() <= 80
+        && data.invitedBy is string && isValidId(data.invitedBy)
+        && data.invitedByName is string && data.invitedByName.size() >= 1 && data.invitedByName.size() <= 120
+        && data.status in ['pending', 'accepted', 'revoked']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocument(data, orgId, docId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'title', 'category', 'fileName', 'fileSize',
+          'mimeType', 'contentPreview', 'documentHash', 'workflowMode', 'status',
+          'createdBy', 'createdByName', 'requiredSignersCount',
+          'completedSignaturesCount', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orgId', 'title', 'category', 'fileName', 'fileSize',
+          'mimeType', 'contentPreview', 'documentHash', 'workflowMode', 'status',
+          'createdBy', 'createdByName', 'requiredSignersCount',
+          'completedSignaturesCount', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == docId && isValidId(data.id)
+        && data.orgId is string && data.orgId == orgId && isValidId(data.orgId)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.category in ['nda', 'msa', 'employment', 'board_resolution', 'vendor_contract', 'compliance']
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160
+        && data.fileSize is int && data.fileSize >= 0 && data.fileSize <= 500000000
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120
+        && data.contentPreview is string && data.contentPreview.size() <= 4000
+        && data.documentHash is string && data.documentHash.size() == 64 && data.documentHash.matches('^[a-f0-9]{64}$')
+        && data.workflowMode in ['sequential', 'parallel']
+        && data.status in ['draft', 'in_review', 'awaiting_signatures', 'completed', 'revoked']
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.requiredSignersCount is int && data.requiredSignersCount >= 1 && data.requiredSignersCount <= 10
+        && data.completedSignaturesCount is int && data.completedSignaturesCount >= 0 && data.completedSignaturesCount <= 10
+        && data.expiresAt is string && data.expiresAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSigner(data, orgId, docId, signerUid) {
+      return data.keys().hasAll([
+          'uid', 'docId', 'orgId', 'displayName', 'email', 'order', 'roleLabel',
+          'status', 'signatureB64', 'signedPayload', 'keyFingerprint',
+          'certificateId', 'signedAtIso', 'declineReason', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'docId', 'orgId', 'displayName', 'email', 'order', 'roleLabel',
+          'status', 'signatureB64', 'signedPayload', 'publicKeyJwk', 'keyFingerprint',
+          'certificateId', 'signedAtIso', 'declineReason', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == signerUid && isValidId(data.uid)
+        && data.docId is string && data.docId == docId && isValidId(data.docId)
+        && data.orgId is string && data.orgId == orgId && isValidId(data.orgId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.order is int && data.order >= 1 && data.order <= 10
+        && data.roleLabel is string && data.roleLabel.size() >= 1 && data.roleLabel.size() <= 80
+        && data.status in ['pending', 'approved', 'signed', 'declined']
+        && data.signatureB64 is string && data.signatureB64.size() <= 512
+        && data.signedPayload is string && data.signedPayload.size() <= 512
+        && (!('publicKeyJwk' in data) || data.publicKeyJwk == null || isValidPublicKeyJwk(data.publicKeyJwk))
+        && data.keyFingerprint is string && data.keyFingerprint.size() <= 128
+        && data.certificateId is string && data.certificateId.size() <= 128
+        && data.signedAtIso is string && data.signedAtIso.size() <= 64
+        && data.declineReason is string && data.declineReason.size() <= 300
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, orgId, logId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'docId', 'actorUid', 'actorName', 'action',
+          'targetLabel', 'metadataHash', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orgId', 'docId', 'actorUid', 'actorName', 'action',
+          'targetLabel', 'metadataHash', 'createdAt'
+        ])
+        && data.id is string && data.id == logId && isValidId(data.id)
+        && data.orgId is string && data.orgId == orgId && isValidId(data.orgId)
+        && data.docId is string && data.docId.size() <= 128
+        && data.actorUid is string && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.action in [
+          'org_created', 'plan_updated', 'member_invited', 'member_updated',
+          'member_removed', 'document_created', 'workflow_launched',
+          'document_signed', 'document_declined', 'document_verified',
+          'document_revoked', 'key_registered'
+        ]
+        && data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 200
+        && data.metadataHash is string && data.metadataHash.size() == 64 && data.metadataHash.matches('^[a-f0-9]{64}$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidVerification(data, certificateId) {
+      return data.keys().hasAll([
+          'certificateId', 'orgId', 'orgName', 'documentTitle', 'documentHash',
+          'signatureB64', 'signedPayload', 'publicKeyJwk', 'keyFingerprint',
+          'signerName', 'signedAtIso', 'algorithm', 'revoked', 'issuerUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'certificateId', 'orgId', 'orgName', 'documentTitle', 'documentHash',
+          'signatureB64', 'signedPayload', 'publicKeyJwk', 'keyFingerprint',
+          'signerName', 'signedAtIso', 'algorithm', 'revoked', 'issuerUid', 'createdAt'
+        ])
+        && data.certificateId is string && data.certificateId == certificateId && isValidId(data.certificateId)
+        && data.orgId is string && isValidId(data.orgId)
+        && data.orgName is string && data.orgName.size() >= 1 && data.orgName.size() <= 120
+        && data.documentTitle is string && data.documentTitle.size() >= 1 && data.documentTitle.size() <= 160
+        && data.documentHash is string && data.documentHash.size() == 64 && data.documentHash.matches('^[a-f0-9]{64}$')
+        && data.signatureB64 is string && data.signatureB64.size() >= 16 && data.signatureB64.size() <= 512
+        && data.signedPayload is string && data.signedPayload.size() >= 16 && data.signedPayload.size() <= 512
+        && isValidPublicKeyJwk(data.publicKeyJwk)
+        && data.keyFingerprint is string && data.keyFingerprint.size() >= 16 && data.keyFingerprint.size() <= 128
+        && data.signerName is string && data.signerName.size() >= 1 && data.signerName.size() <= 120
+        && data.signedAtIso is string && data.signedAtIso.size() >= 10 && data.signedAtIso.size() <= 64
+        && data.algorithm == 'ECDSA-P256-SHA256'
+        && data.revoked is bool
+        && data.issuerUid is string && isValidId(data.issuerUid)
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'defaultOrgId', 'updatedAt']);
+      allow delete: if false;
+
+      match /keys/{keyId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(keyId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId);
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(keyId)
+          && isOwner(userId)
+          && isValidSigningKey(incoming(), userId, keyId)
+          && incoming().status == 'active'
+          && incoming().createdAt == request.time;
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(keyId)
+          && isOwner(userId)
+          && isValidSigningKey(incoming(), userId, keyId)
+          && existing().status == 'active'
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().algorithm == existing().algorithm
+          && incoming().publicKeyJwk == existing().publicKeyJwk
+          && incoming().fingerprint == existing().fingerprint
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'status']);
+        allow delete: if false;
+      }
+
+      match /orgMemberships/{orgId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(orgId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId);
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(orgId)
+          && isValidOrgMembership(incoming(), userId, orgId)
+          && incoming().joinedAt == request.time
+          && (
+            (isOwner(userId) && existsAfter(memberPath(orgId, userId)))
+            || isOrgAdmin(orgId)
+          );
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(orgId)
+          && isValidOrgMembership(incoming(), userId, orgId)
+          && (isOrgAdmin(orgId) || isOwner(userId))
+          && incoming().orgId == existing().orgId
+          && incoming().userId == existing().userId
+          && incoming().joinedAt == existing().joinedAt
+          && getAfter(memberPath(orgId, userId)).data.role == incoming().role
+          && incoming().diff(existing()).affectedKeys().hasOnly(['orgName', 'role']);
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(orgId)
+          && (
+            isOwner(userId)
+            || (isOrgAdmin(orgId) && get(memberPath(orgId, userId)).data.role != 'owner')
+          );
+      }
+    }
+
+    match /organizations/{orgId} {
+      allow get: if isSignedIn() && isValidId(orgId) && isOrgMember(orgId);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(orgId)
+        && isValidOrganization(incoming(), orgId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(memberPath(orgId, request.auth.uid));
+      allow update: if isVerified()
+        && isValidId(orgId)
+        && isValidOrganization(incoming(), orgId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isOrgAdmin(orgId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'slug', 'domain', 'plan', 'billingCycle',
+              'subscriptionStatus', 'seatLimit', 'monthlyDocLimit',
+              'docsUsedThisMonth', 'requireDualApproval', 'updatedAt'
+            ])
+          )
+          || (
+            canCreateDoc(orgId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['docsUsedThisMonth', 'updatedAt'])
+            && incoming().docsUsedThisMonth == existing().docsUsedThisMonth + 1
+          )
+        );
+      allow delete: if false;
+
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && isValidId(orgId) && isValidId(memberUid) && (isOrgMember(orgId) || isOwner(memberUid));
+        allow list: if isSignedIn() && isOrgMember(orgId);
+        allow create: if isVerified()
+          && isValidId(orgId)
+          && isValidId(memberUid)
+          && isValidOrganizationMember(incoming(), orgId, memberUid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isOwner(memberUid)
+              && incoming().role == 'owner'
+              && incoming().addedBy == memberUid
+              && getAfter(/databases/$(database)/documents/organizations/$(orgId)).data.ownerId == request.auth.uid
+            )
+            || (
+              isOrgAdmin(orgId)
+              && incoming().role != 'owner'
+              && incoming().addedBy == request.auth.uid
+            )
+            || (
+              isOwner(memberUid)
+              && incoming().role != 'owner'
+              && exists(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().addedBy))
+              && get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().addedBy)).data.status == 'pending'
+              && get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().addedBy)).data.email == request.auth.token.email
+              && get(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().addedBy)).data.role == incoming().role
+              && getAfter(/databases/$(database)/documents/organizations/$(orgId)/invitations/$(incoming().addedBy)).data.status == 'accepted'
+            )
+          );
+        allow update: if isVerified()
+          && isValidId(orgId)
+          && isValidId(memberUid)
+          && isValidOrganizationMember(incoming(), orgId, memberUid)
+          && isOrgAdmin(orgId)
+          && incoming().uid == existing().uid
+          && incoming().orgId == existing().orgId
+          && incoming().addedBy == existing().addedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (existing().role != 'owner' || incoming().role == 'owner')
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'permissions', 'department', 'status', 'displayName', 'updatedAt']);
+        allow delete: if isVerified()
+          && isValidId(orgId)
+          && isValidId(memberUid)
+          && isOrgAdmin(orgId)
+          && existing().role != 'owner';
+      }
+
+      match /invitations/{inviteId} {
+        allow get: if isVerified()
+          && isValidId(orgId)
+          && isValidId(inviteId)
+          && (isOrgAdmin(orgId) || existing().email == request.auth.token.email);
+        allow list: if isVerified() && isOrgAdmin(orgId);
+        allow create: if isVerified()
+          && isValidId(orgId)
+          && isValidId(inviteId)
+          && isValidInvitation(incoming(), orgId, inviteId)
+          && isOrgAdmin(orgId)
+          && incoming().invitedBy == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidId(orgId)
+          && isValidId(inviteId)
+          && isValidInvitation(incoming(), orgId, inviteId)
+          && incoming().id == existing().id
+          && incoming().orgId == existing().orgId
+          && incoming().email == existing().email
+          && incoming().role == existing().role
+          && incoming().invitedBy == existing().invitedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().status == 'pending'
+          && (
+            (isOrgAdmin(orgId) && incoming().status == 'revoked' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+            || (
+              incoming().status == 'accepted'
+              && existing().email == request.auth.token.email
+              && existsAfter(memberPath(orgId, request.auth.uid))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+        allow delete: if false;
+      }
+
+      match /documents/{docId} {
+        allow get: if isSignedIn() && isValidId(orgId) && isValidId(docId) && isOrgMember(orgId);
+        allow list: if isSignedIn() && isOrgMember(orgId);
+        allow create: if isVerified()
+          && isValidId(orgId)
+          && isValidId(docId)
+          && isValidDocument(incoming(), orgId, docId)
+          && canCreateDoc(orgId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().completedSignaturesCount == 0
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidId(orgId)
+          && isValidId(docId)
+          && isValidDocument(incoming(), orgId, docId)
+          && incoming().id == existing().id
+          && incoming().orgId == existing().orgId
+          && incoming().documentHash == existing().documentHash
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().status != 'revoked'
+          && (
+            (
+              existing().status != 'completed'
+              && isOrgAdmin(orgId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'category', 'contentPreview', 'workflowMode',
+                'status', 'requiredSignersCount', 'expiresAt', 'updatedAt'
+              ])
+            )
+            || (
+              existing().status != 'completed'
+              && canCreateDoc(orgId)
+              && existing().createdBy == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'requiredSignersCount', 'expiresAt', 'updatedAt'
+              ])
+            )
+            || (
+              existing().status == 'awaiting_signatures'
+              && canSignDoc(orgId)
+              && exists(/databases/$(database)/documents/organizations/$(orgId)/documents/$(docId)/signers/$(request.auth.uid))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['completedSignaturesCount', 'status', 'updatedAt'])
+              && incoming().completedSignaturesCount >= existing().completedSignaturesCount
+              && incoming().completedSignaturesCount <= existing().requiredSignersCount
+              && (
+                (incoming().status == 'completed' && incoming().completedSignaturesCount == existing().requiredSignersCount)
+                || (incoming().status == 'awaiting_signatures' && incoming().completedSignaturesCount < existing().requiredSignersCount)
+              )
+            )
+            || (
+              isOrgAdmin(orgId)
+              && existing().status == 'completed'
+              && incoming().status == 'revoked'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerified()
+          && isValidId(orgId)
+          && isValidId(docId)
+          && (isOrgAdmin(orgId) || (existing().createdBy == request.auth.uid && existing().status == 'draft'));
+
+        match /signers/{signerUid} {
+          allow get: if isSignedIn() && isValidId(orgId) && isValidId(docId) && isValidId(signerUid) && isOrgMember(orgId);
+          allow list: if isSignedIn() && isOrgMember(orgId);
+          allow create: if isVerified()
+            && isValidId(orgId)
+            && isValidId(docId)
+            && isValidId(signerUid)
+            && isValidSigner(incoming(), orgId, docId, signerUid)
+            && canCreateDoc(orgId)
+            && incoming().status == 'pending'
+            && incoming().signatureB64 == ''
+            && incoming().updatedAt == request.time
+            && (
+              exists(/databases/$(database)/documents/organizations/$(orgId)/documents/$(docId))
+              || existsAfter(/databases/$(database)/documents/organizations/$(orgId)/documents/$(docId))
+            );
+          allow update: if isVerified()
+            && isValidId(orgId)
+            && isValidId(docId)
+            && isValidId(signerUid)
+            && isValidSigner(incoming(), orgId, docId, signerUid)
+            && incoming().uid == existing().uid
+            && incoming().docId == existing().docId
+            && incoming().orgId == existing().orgId
+            && incoming().updatedAt == request.time
+            && get(/databases/$(database)/documents/organizations/$(orgId)/documents/$(docId)).data.status != 'completed'
+            && get(/databases/$(database)/documents/organizations/$(orgId)/documents/$(docId)).data.status != 'revoked'
+            && (
+              (
+                isOwner(signerUid)
+                && canSignDoc(orgId)
+                && existing().status == 'pending'
+                && (
+                  (
+                    incoming().status == 'signed'
+                    && incoming().signatureB64.size() >= 16
+                    && incoming().signedPayload.size() >= 16
+                    && incoming().publicKeyJwk != null
+                    && incoming().keyFingerprint.size() >= 16
+                    && incoming().certificateId.size() >= 16
+                    && incoming().signedAtIso.size() >= 10
+                  )
+                  || incoming().status == 'declined'
+                )
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'signatureB64', 'signedPayload', 'publicKeyJwk',
+                  'keyFingerprint', 'certificateId', 'signedAtIso', 'declineReason', 'updatedAt'
+                ])
+              )
+              || (
+                isOrgAdmin(orgId)
+                && existing().status == 'pending'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['order', 'roleLabel', 'updatedAt'])
+              )
+            );
+          allow delete: if isVerified()
+            && isValidId(orgId)
+            && isValidId(docId)
+            && isValidId(signerUid)
+            && isOrgAdmin(orgId)
+            && existing().status == 'pending';
+        }
+      }
+
+      match /auditLogs/{logId} {
+        allow get: if isSignedIn() && isValidId(orgId) && isValidId(logId) && isOrgMember(orgId);
+        allow list: if isSignedIn() && isOrgMember(orgId);
+        allow create: if isVerified()
+          && isValidId(orgId)
+          && isValidId(logId)
+          && isValidAuditLog(incoming(), orgId, logId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (isOrgMember(orgId) || existsAfter(memberPath(orgId, request.auth.uid)));
+        allow update, delete: if false;
+      }
+    }
+
+    match /verifications/{certificateId} {
+      allow get: if isValidId(certificateId) && certificateId.size() >= 16;
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(certificateId)
+        && certificateId.size() >= 16
+        && isValidVerification(incoming(), certificateId)
+        && incoming().issuerUid == request.auth.uid
+        && incoming().revoked == false
+        && incoming().createdAt == request.time
+        && isOrgMember(incoming().orgId);
+      allow update: if isVerified()
+        && isValidId(certificateId)
+        && isValidVerification(incoming(), certificateId)
+        && isOrgAdmin(existing().orgId)
+        && incoming().certificateId == existing().certificateId
+        && incoming().orgId == existing().orgId
+        && incoming().documentHash == existing().documentHash
+        && incoming().signatureB64 == existing().signatureB64
+        && incoming().issuerUid == existing().issuerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().revoked == true
+        && incoming().diff(existing()).affectedKeys().hasOnly(['revoked']);
+      allow delete: if false;
+    }
+  }
+}

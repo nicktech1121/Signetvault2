@@ -1,0 +1,6 @@
+{
+  "name": "SignetVault",
+  "description": "Enterprise digital document signing, cryptographic signature verification, and multi-tenant organization workflow SaaS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
